@@ -60,7 +60,15 @@ Copy-Item (Join-Path $buildDir "SkyPrecisionFix.dll") -Destination $stageDir
 Copy-Item (Join-Path $buildDir "SkyPrecisionFix.pdb") -Destination $stageDir
 Copy-Item (Join-Path $repoRoot "config\SkyPrecisionFix.ini") -Destination $stageDir
 
-$zipPath = Join-Path $distDir "SkyPrecisionFix-1.0.0-SE1597.zip"
+$gitSha = $null
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $shaOutput = & git -C $repoRoot rev-parse --short HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($shaOutput)) {
+        $gitSha = $shaOutput.Trim()
+    }
+}
+$zipName = if ($gitSha) { "SkyPrecisionFix-1.0.0-SE1597-$gitSha.zip" } else { "SkyPrecisionFix-1.0.0-SE1597.zip" }
+$zipPath = Join-Path $distDir $zipName
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory(
     (Join-Path $distDir "SkyPrecisionFix"),
