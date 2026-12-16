@@ -1,0 +1,12 @@
+# Build & package artifacts
+build/
+dist/
+.vs/
+CMakeUserPresets.json
+
+# Local game/mod reference binaries placed in workspace for analysis
+SkyrimSE.exe
+version-*.bin
+versionlib-*.bin
+po3_MoonMod.dll
+po3_MoonMod.ini
