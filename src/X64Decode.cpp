@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ryan Zabcik
+// SPDX-License-Identifier: MIT
+
 #include "X64Decode.h"
 
 #include <algorithm>

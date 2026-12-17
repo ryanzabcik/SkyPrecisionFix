@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ryan Zabcik
+// SPDX-License-Identifier: MIT
+
 #include "AddressLibrary.h"
 #include "Hooks.h"
 #include "Logger.h"

@@ -42,3 +42,8 @@ From PowerShell (uses `Enable-MSVC` from your PowerShell profile if available, o
 ```powershell
 .\build.ps1
 ```
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+

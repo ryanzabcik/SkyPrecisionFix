@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ryan Zabcik
+// SPDX-License-Identifier: MIT
+
 #include <winres.h>
 
 VS_VERSION_INFO VERSIONINFO
@@ -20,7 +23,7 @@ BEGIN
             VALUE "FileDescription", "SkyPrecisionFix SKSE64 Plugin for Skyrim SE 1.5.97"
             VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "SkyPrecisionFix"
-            VALUE "LegalCopyright", "MIT License"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Ryan Zabcik (MIT License)"
             VALUE "OriginalFilename", "SkyPrecisionFix.dll"
             VALUE "ProductName", "SkyPrecisionFix"
             VALUE "ProductVersion", "1.0.0.0"

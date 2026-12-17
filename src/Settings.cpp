@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ryan Zabcik
+// SPDX-License-Identifier: MIT
+
 #include "Settings.h"
 
 #include <algorithm>
