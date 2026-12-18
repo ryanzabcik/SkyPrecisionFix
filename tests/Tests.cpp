@@ -353,6 +353,39 @@ namespace
 		}
 	}
 
+	void TestAddressLibraryFileNaming()
+	{
+		// GOG 1.6.1179 SKSE reports the runtime as 1.6.1179.1, but Address Library ships versionlib-1-6-1179-0.bin
+		const std::filesystem::path src = "versionlib-1-6-1179-0.bin";
+		if (!std::filesystem::exists(src)) {
+			std::puts("Skipping TestAddressLibraryFileNaming (versionlib-1-6-1179-0.bin not in working directory)");
+			return;
+		}
+
+		std::puts("Running TestAddressLibraryFileNaming...");
+		const auto oldCwd = std::filesystem::current_path();
+		const auto root = std::filesystem::temp_directory_path() / "SkyPrecisionFixTests_AL";
+		std::error_code ec;
+		std::filesystem::remove_all(root, ec);
+		std::filesystem::create_directories(root / "Data" / "SKSE" / "Plugins");
+		std::filesystem::copy_file(src, root / "Data" / "SKSE" / "Plugins" / src);
+		std::filesystem::current_path(root);
+
+		AddressLibrary lib;
+		std::string    err;
+		CHECK(lib.LoadForRuntime(1, 6, 1179, 1, &err));  // GOG-reported sub-version 1
+		CHECK(lib.FindOffset(26342).value_or(0) == 0x413270);
+
+		AddressLibrary missing;
+		std::string    err2;
+		CHECK(!missing.LoadForRuntime(1, 6, 1170, 0, &err2));
+		CHECK(err2.find("versionlib-1-6-1170-0.bin") != std::string::npos);
+		std::printf("  Missing-file message: %s\n", err2.c_str());
+
+		std::filesystem::current_path(oldCwd);
+		std::filesystem::remove_all(root, ec);
+	}
+
 	void TestCalendarRedirectOnRealAEStarsUpdate()
 	{
 		// GOG SkyrimSE.exe 1.6.1179 copied in as SkyrimSE_1179.exe: runs the real redirect scanner over the real
@@ -520,6 +553,7 @@ int main()
 	TestCalendarRedirectLiveExecution();
 	TestPo3MoonModBinaryPatchAndLiveExecution();
 	TestAddressLibraryAE();
+	TestAddressLibraryFileNaming();
 	TestCalendarRedirectOnRealAEStarsUpdate();
 	TestPo3MoonModSplitLayoutPatchAndLiveExecution();
 	TestPo3MoonModAEDllPattern();
