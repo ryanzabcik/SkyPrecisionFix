@@ -67,7 +67,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
         $gitSha = $shaOutput.Trim()
     }
 }
-$zipName = if ($gitSha) { "SkyPrecisionFix-1.0.0-SE1597-$gitSha.zip" } else { "SkyPrecisionFix-1.0.0-SE1597.zip" }
+$zipName = if ($gitSha) { "SkyPrecisionFix-1.1.0-SE-AE-$gitSha.zip" } else { "SkyPrecisionFix-1.1.0-SE-AE.zip" }
 $zipPath = Join-Path $distDir $zipName
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::CreateFromDirectory(

@@ -33,7 +33,10 @@ namespace Log
 			logPath = docsPath;
 			::CoTaskMemFree(docsPath);
 			logPath /= L"My Games";
-			logPath /= L"Skyrim Special Edition";
+			// GOG Skyrim (and its SKSE) uses "Skyrim Special Edition GOG"; Galaxy64.dll sits next to its exe
+			std::error_code gogEc;
+			const bool      isGOG = std::filesystem::exists(L"Galaxy64.dll", gogEc);
+			logPath /= isGOG ? L"Skyrim Special Edition GOG" : L"Skyrim Special Edition";
 			logPath /= L"SKSE";
 		} else {
 			logPath = L"Data\\SKSE\\Plugins";

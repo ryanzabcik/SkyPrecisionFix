@@ -4,6 +4,7 @@
 #include "AddressLibrary.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -52,22 +53,36 @@ bool AddressLibrary::LoadForRuntime(
 	std::uint16_t a_sub,
 	std::string*  a_errorOut)
 {
-	const auto relPath1 = std::filesystem::path(std::format(
-		"Data\\SKSE\\Plugins\\version-{}-{}-{}-{}.bin", a_major, a_minor, a_build, a_sub));
-	if (std::filesystem::exists(relPath1)) {
-		return Load(relPath1, a_errorOut);
-	}
+	// SE bins are "version-*.bin", AE bins are "versionlib-*.bin" (try the runtime's own family first).
+	// Address Library always ships the ".0" file name, while SKSE can report a non-zero sub-version
+	// (GOG 1.6.1179 reports 1.6.1179.1), so the "-0" name is tried as well.
+	const bool                  isAE = a_major > 1 || (a_major == 1 && a_minor >= 6);
+	const std::array<const char*, 2> prefixes = isAE ? std::array<const char*, 2>{ "versionlib", "version" }
+	                                                 : std::array<const char*, 2>{ "version", "versionlib" };
 
-	const auto relPath2 = std::filesystem::path(std::format(
-		"Data\\SKSE\\Plugins\\versionlib-{}-{}-{}-{}.bin", a_major, a_minor, a_build, a_sub));
-	if (std::filesystem::exists(relPath2)) {
-		return Load(relPath2, a_errorOut);
+	std::vector<std::filesystem::path> tried;
+	for (const auto* prefix : prefixes) {
+		for (const std::uint16_t sub : { a_sub, std::uint16_t{ 0 } }) {
+			auto path = std::filesystem::path(std::format(
+				"Data\\SKSE\\Plugins\\{}-{}-{}-{}-{}.bin", prefix, a_major, a_minor, a_build, sub));
+			if (std::find(tried.begin(), tried.end(), path) != tried.end()) {
+				continue;
+			}
+			if (std::filesystem::exists(path)) {
+				return Load(path, a_errorOut);
+			}
+			tried.push_back(std::move(path));
+		}
 	}
 
 	if (a_errorOut) {
+		std::string list;
+		for (const auto& path : tried) {
+			list += list.empty() ? "" : ", ";
+			list += "'" + path.string() + "'";
+		}
 		*a_errorOut = std::format(
-			"Address Library file not found at '{}' (install Address Library for SKSE Plugins)",
-			relPath1.string());
+			"Address Library file not found (tried {}); install Address Library for SKSE Plugins", list);
 	}
 	return false;
 }

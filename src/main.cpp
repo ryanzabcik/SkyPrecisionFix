@@ -98,11 +98,69 @@ namespace SKSE
 
 	// Skyrim SE 1.5.97.0 packed SKSE version = (1 << 24) | (5 << 16) | (97 << 4) | 0 = 0x01050610
 	inline constexpr std::uint32_t RUNTIME_SSE_1_5_97 = 0x01050610;
+
+	// AE (1.6.x) runtimes: SKSE never calls SKSEPlugin_Query, it reads this exported struct instead.
+	// Layout matches SKSE's PluginVersionData (0x350 bytes).
+	struct PluginVersionData
+	{
+		enum : std::uint32_t
+		{
+			kVersion = 1,
+
+			kVersionIndependent_AddressLibraryPostAE = 1 << 0,
+			kVersionIndependent_Signatures = 1 << 1,
+			kVersionIndependent_StructsPost629 = 1 << 2,
+
+			kVersionIndependentEx_NoStructUse = 1 << 0,
+			kVersionIndependentEx_AddressLibraryV5 = 1 << 1,
+		};
+
+		std::uint32_t dataVersion;
+		std::uint32_t pluginVersion;
+		char          pluginName[256];
+		char          author[256];
+		char          supportEmail[252];
+		std::uint32_t versionIndependenceEx;
+		std::uint32_t versionIndependence;
+		std::uint32_t compatibleVersions[16];
+		std::uint32_t seVersionRequired;
+	};
+	static_assert(sizeof(PluginVersionData) == 0x350);
+
+	constexpr bool IsSupportedRuntime(std::uint32_t a_ver) noexcept
+	{
+		if (a_ver == RUNTIME_SSE_1_5_97) {
+			return true;
+		}
+		// Any 1.6.x AE runtime: every address is resolved through Address Library and every patch site is
+		// byte-verified before writing. Verified against 1.6.1170 (Steam) and 1.6.1179 (GOG).
+		const auto v = UnpackRuntimeVersion(a_ver);
+		return v.major == 1 && v.minor == 6 && v.build >= 317;
+	}
+
+	constexpr bool IsAERuntime(std::uint32_t a_ver) noexcept
+	{
+		const auto v = UnpackRuntimeVersion(a_ver);
+		return v.major == 1 && v.minor == 6;
+	}
 }
+
+extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version{
+	SKSE::PluginVersionData::kVersion,
+	Version::PACKED,
+	"SkyPrecisionFix",
+	"Ryan Zabcik",
+	"",
+	SKSE::PluginVersionData::kVersionIndependentEx_AddressLibraryV5,
+	SKSE::PluginVersionData::kVersionIndependent_AddressLibraryPostAE | SKSE::PluginVersionData::kVersionIndependent_StructsPost629,
+	{ 0 },
+	0
+};
 
 namespace
 {
 	SKSE::UnpackedVersion g_runtimeVer{};
+	bool                  g_isAE{ false };
 
 	void OnSKSEMessage(SKSE::MessagingInterface::Message* a_msg)
 	{
@@ -128,7 +186,7 @@ namespace
 			}
 			Log::Info("Loaded Address Library ({} entries)", addrLib.Size());
 
-			if (Hooks::Install(addrLib)) {
+			if (Hooks::Install(addrLib, g_isAE)) {
 				Log::Info("SkyPrecisionFix hooks installed successfully.");
 			} else {
 				Log::Warn("SkyPrecisionFix completed hook installation with warnings (check messages above).");
@@ -163,9 +221,9 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::SKSEInterface
 		g_runtimeVer.major, g_runtimeVer.minor, g_runtimeVer.build, g_runtimeVer.sub,
 		a_skse->runtimeVersion);
 
-	if (a_skse->runtimeVersion != SKSE::RUNTIME_SSE_1_5_97) {
+	if (!SKSE::IsSupportedRuntime(a_skse->runtimeVersion)) {
 		Log::Error(
-			"Unsupported Skyrim SE version {}.{}.{}.{}; this build targets Skyrim SE 1.5.97.0.",
+			"Unsupported Skyrim version {}.{}.{}.{}; this build targets Skyrim SE 1.5.97.0 and AE 1.6.x.",
 			g_runtimeVer.major, g_runtimeVer.minor, g_runtimeVer.build, g_runtimeVer.sub);
 		return false;
 	}
@@ -181,6 +239,21 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::SKSEInterface*
 	}
 
 	g_runtimeVer = SKSE::UnpackRuntimeVersion(a_skse->runtimeVersion);
+	g_isAE = SKSE::IsAERuntime(a_skse->runtimeVersion);
+
+	// AE SKSE skips SKSEPlugin_Query, so the runtime check must also happen here
+	if (!SKSE::IsSupportedRuntime(a_skse->runtimeVersion)) {
+		Log::Error(
+			"Unsupported Skyrim version {}.{}.{}.{}; this build targets Skyrim SE 1.5.97.0 and AE 1.6.x.",
+			g_runtimeVer.major, g_runtimeVer.minor, g_runtimeVer.build, g_runtimeVer.sub);
+		return false;
+	}
+	Log::Info(
+		"SkyPrecisionFix v{} on Skyrim runtime {}.{}.{}.{} ({})",
+		Version::VERSION_STR,
+		g_runtimeVer.major, g_runtimeVer.minor, g_runtimeVer.build, g_runtimeVer.sub,
+		g_isAE ? "AE" : "SE");
+
 	const auto handle = a_skse->GetPluginHandle();
 
 	auto* messaging = static_cast<SKSE::MessagingInterface*>(
