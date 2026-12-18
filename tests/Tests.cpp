@@ -308,6 +308,208 @@ namespace
 
 		::VirtualFree(execBuf, 0, MEM_RELEASE);
 	}
+
+	void TestAddressLibraryAE()
+	{
+		struct Expected
+		{
+			const char*   file;
+			std::uint64_t starsUpdate;
+			std::uint64_t moonUpdate;
+			std::uint64_t starsRotateDays;
+			std::uint64_t calendar;
+		};
+		// Offsets read from the Address Library bins and checked against GOG SkyrimSE.exe 1.6.1179 (tools/ae_analysis.py)
+		const Expected kBins[] = {
+			{ "versionlib-1-6-1170-0.bin", 0x413130, 0x406D80, 0x1FFB490, 0x20F8960 },
+			{ "versionlib-1-6-1179-0.bin", 0x413270, 0x406EC0, 0x1FFC530, 0x20F9D60 },
+		};
+
+		for (const auto& e : kBins) {
+			if (!std::filesystem::exists(e.file)) {
+				std::printf("Skipping TestAddressLibraryAE for %s (not in working directory)\n", e.file);
+				continue;
+			}
+
+			std::printf("Running TestAddressLibraryAE (%s)...\n", e.file);
+			AddressLibrary lib;
+			std::string    err;
+			CHECK(lib.Load(e.file, &err));
+
+			CHECK(lib.FindOffset(196521).has_value());  // VTABLE_Stars
+			CHECK(lib.FindOffset(26342).has_value());   // Stars::Update
+			CHECK(lib.FindOffset(26343).has_value());   // Next function after Stars::Update
+			CHECK(lib.FindOffset(26169).has_value());   // Moon::Update
+			CHECK(lib.FindOffset(370220).has_value());  // fStarsRotateDays float value
+			CHECK(lib.FindOffset(400447).has_value());  // Calendar singleton
+
+			const auto stars = lib.FindOffset(26342).value_or(0);
+			const auto after = lib.FindOffset(26343).value_or(0);
+			CHECK(after > stars && after - stars <= 0x1000);  // Stars::Update size used for the Calendar scan
+			CHECK(stars == e.starsUpdate);
+			CHECK(lib.FindOffset(26169).value_or(0) == e.moonUpdate);
+			CHECK(lib.FindOffset(370220).value_or(0) == e.starsRotateDays);
+			CHECK(lib.FindOffset(400447).value_or(0) == e.calendar);
+		}
+	}
+
+	void TestCalendarRedirectOnRealAEStarsUpdate()
+	{
+		// GOG SkyrimSE.exe 1.6.1179 copied in as SkyrimSE_1179.exe: runs the real redirect scanner over the real
+		// AE Stars::Update bytes to prove X64Decode stays in sync and finds the single Calendar read at +0x441.
+		const std::filesystem::path exePath = "SkyrimSE_1179.exe";
+		if (!std::filesystem::exists(exePath)) {
+			std::puts("Skipping TestCalendarRedirectOnRealAEStarsUpdate (SkyrimSE_1179.exe not in working directory)");
+			return;
+		}
+
+		std::puts("Running TestCalendarRedirectOnRealAEStarsUpdate...");
+		std::ifstream in(exePath, std::ios::in | std::ios::binary | std::ios::ate);
+		const auto    sz = static_cast<std::size_t>(in.tellg());
+		in.seekg(0, std::ios::beg);
+		std::vector<std::uint8_t> file(sz);
+		CHECK(static_cast<bool>(in.read(reinterpret_cast<char*>(file.data()), static_cast<std::streamsize>(sz))));
+
+		constexpr std::uint32_t kStarsUpdateRva = 0x413270;  // ID 26342
+		constexpr std::uint32_t kStarsUpdateSize = 0x550;    // ID 26343 - ID 26342
+		constexpr std::uint32_t kCalendarRva = 0x20F9D60;    // ID 400447
+
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(file.data());
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(file.data() + dos->e_lfanew);
+		const auto* sec = IMAGE_FIRST_SECTION(nt);
+		std::size_t fileOff = 0;
+		for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+			if (kStarsUpdateRva >= sec->VirtualAddress && kStarsUpdateRva < sec->VirtualAddress + sec->Misc.VirtualSize) {
+				fileOff = sec->PointerToRawData + (kStarsUpdateRva - sec->VirtualAddress);
+			}
+		}
+		CHECK(fileOff != 0);
+		if (!fileOff) return;
+
+		auto* buf = static_cast<std::uint8_t*>(
+			::VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		CHECK(buf != nullptr);
+		if (!buf) return;
+		std::memcpy(buf, file.data() + fileOff, kStarsUpdateSize);
+
+		// Same relative layout as in the game: Calendar singleton sits (kCalendarRva - kStarsUpdateRva) after the code
+		const auto codeAddr = reinterpret_cast<std::uintptr_t>(buf);
+		const auto realCal = codeAddr + (kCalendarRva - kStarsUpdateRva);
+		const auto trampCal = codeAddr + 0x800;
+
+		const std::size_t count = Hooks::RedirectCalendarReadsInFunction(codeAddr, kStarsUpdateSize, realCal, trampCal);
+		CHECK(count == 1);
+
+		// The read at +0x441 (48 8B 0D disp32: mov rcx, [rip+disp32]) now targets the trampoline slot
+		std::int32_t disp = 0;
+		std::memcpy(&disp, buf + 0x441 + 3, sizeof(disp));
+		CHECK(codeAddr + 0x441 + 7 + static_cast<std::intptr_t>(disp) == trampCal);
+		std::printf("  Redirected %zu Calendar read(s) in real AE Stars::Update\n", count);
+
+		::VirtualFree(buf, 0, MEM_RELEASE);
+	}
+
+	void TestPo3MoonModSplitLayoutPatchAndLiveExecution()
+	{
+		std::puts("Running TestPo3MoonModSplitLayoutPatchAndLiveExecution...");
+
+		// po3_MoonMod.dll 2.1.0.1 (AE build) bytes at RVA 0x16A0..0x16D8: the GetDaysPassed read with the
+		// 1.0f fallback out of line (je +1C / jmp +1D), unrelated loop code in between, then cvtps2pd xmm6, xmm0.
+		constexpr std::uint8_t kPo3Ae[] = {
+			0x48, 0x8B, 0x08, 0x48, 0x8B, 0x41, 0x28, 0x48, 0x85, 0xC0, 0x74, 0x1C, 0xF3, 0x0F, 0x10, 0x40,
+			0x34, 0xEB, 0x1D, 0x49, 0xFF, 0xC7, 0x49, 0xFF, 0xCE, 0x49, 0x83, 0xFE, 0x06, 0x0F, 0x8D, 0x80,
+			0xFE, 0xFF, 0xFF, 0xE9, 0xBC, 0xFE, 0xFF, 0xFF, 0xF3, 0x0F, 0x10, 0x05, 0x08, 0x87, 0x0C, 0x00,
+			0x0F, 0x5A, 0xF0
+		};
+		constexpr std::size_t kBlockLen = sizeof(kPo3Ae);  // ends right after cvtps2pd (L2 + 3)
+
+		auto* execBuf = static_cast<std::uint8_t*>(
+			::VirtualAlloc(nullptr, 256, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+		CHECK(execBuf != nullptr);
+		if (!execBuf) return;
+
+		const std::uint8_t prolog[] = {
+			0x48, 0x83, 0xEC, 0x28,              // sub rsp, 28h
+			0x66, 0x0F, 0x7F, 0x74, 0x24, 0x10,  // movdqa [rsp+10h], xmm6
+			0x48, 0x8B, 0xC1                     // mov rax, rcx (rax = Calendar**, as at po3_MoonMod 0x1699)
+		};
+		const std::uint8_t epilog[] = {
+			0x66, 0x0F, 0x28, 0xC6,              // movapd xmm0, xmm6
+			0x66, 0x0F, 0x6F, 0x74, 0x24, 0x10,  // movdqa xmm6, [rsp+10h]
+			0x48, 0x83, 0xC4, 0x28,              // add rsp, 28h
+			0xC3                                 // ret
+		};
+
+		std::size_t p = 0;
+		std::memcpy(execBuf + p, prolog, sizeof(prolog));
+		p += sizeof(prolog);
+		auto* block = execBuf + p;
+		std::memcpy(block, kPo3Ae, kBlockLen);
+		p += kBlockLen;
+		std::memcpy(execBuf + p, epilog, sizeof(epilog));
+		p += sizeof(epilog);
+
+		// The contiguous 1.5.97 pattern must not match; the dispatcher falls through to the split matcher
+		const std::uintptr_t patchedAddr = Hooks::PatchPo3MoonModBuffer(block, kBlockLen);
+		CHECK(patchedAddr == reinterpret_cast<std::uintptr_t>(block));
+		if (patchedAddr != reinterpret_cast<std::uintptr_t>(block)) {
+			::VirtualFree(execBuf, 0, MEM_RELEASE);
+			return;
+		}
+		CHECK(block[0x11] == 0x66 && block[0x12] == 0x90);                                // nop, never executed
+		CHECK(block[0x13] == 0x49 && block[0x14] == 0xFF && block[0x15] == 0xC7);         // loop code untouched
+		CHECK(block[kBlockLen - 4] == 0x66 && block[kBlockLen - 1] == 0xF0);              // movapd xmm6, xmm0
+		::FlushInstructionCache(::GetCurrentProcess(), execBuf, p);
+
+		RE::TESGlobal hourGlob{};
+		hourGlob.value = 18.3456f;
+		RE::TESGlobal daysGlob{};
+		daysGlob.value = 521.0f + (hourGlob.value / 24.0f);  // Quantized 32-bit float!
+
+		RE::Calendar cal{};
+		cal.gameHour = &hourGlob;
+		cal.gameDaysPassed = &daysGlob;
+		cal.rawDaysPassed = 521.0f;
+		RE::Calendar* calPtr = &cal;
+
+		using HarnessFn = double (*)(RE::Calendar**);
+		auto         harness = reinterpret_cast<HarnessFn>(execBuf);
+		const double gotExactDays = harness(&calPtr);
+		const double expectedExactDays = 521.0 + static_cast<double>(hourGlob.value) / 24.0;
+
+		std::printf("  Live patched x64 execution result: %.12f (expected %.12f, quantized float was %.12f)\n",
+			gotExactDays, expectedExactDays, static_cast<double>(daysGlob.value));
+		CHECK(std::abs(gotExactDays - expectedExactDays) < 1e-12);
+		CHECK(std::abs(gotExactDays - static_cast<double>(daysGlob.value)) > 1e-6);
+
+		// A second scan must find nothing left to patch
+		CHECK(Hooks::PatchPo3MoonModBuffer(block, kBlockLen) == 0);
+
+		::VirtualFree(execBuf, 0, MEM_RELEASE);
+	}
+
+	void TestPo3MoonModAEDllPattern()
+	{
+		const std::filesystem::path dllPath = "po3_MoonMod_AE.dll";
+		if (!std::filesystem::exists(dllPath)) {
+			std::puts("Skipping TestPo3MoonModAEDllPattern (po3_MoonMod_AE.dll not in working directory)");
+			return;
+		}
+
+		std::puts("Running TestPo3MoonModAEDllPattern...");
+		std::ifstream in(dllPath, std::ios::in | std::ios::binary | std::ios::ate);
+		CHECK(in.is_open());
+		const auto sz = static_cast<std::size_t>(in.tellg());
+		in.seekg(0, std::ios::beg);
+		std::vector<std::uint8_t> dllBytes(sz);
+		CHECK(static_cast<bool>(in.read(reinterpret_cast<char*>(dllBytes.data()), static_cast<std::streamsize>(sz))));
+
+		const std::uintptr_t patchedAddr = Hooks::PatchPo3MoonModBuffer(dllBytes.data(), dllBytes.size());
+		CHECK(patchedAddr != 0);
+		const std::size_t patchedOffset = patchedAddr - reinterpret_cast<std::uintptr_t>(dllBytes.data());
+		std::printf("  Matched & patched po3_MoonMod 2.1.0.1 at file offset 0x%zX\n", patchedOffset);
+		CHECK(patchedOffset == 0xAA0);  // RVA 0x16A0
+	}
 }
 
 int main()
@@ -317,6 +519,10 @@ int main()
 	TestAddressLibrary1597();
 	TestCalendarRedirectLiveExecution();
 	TestPo3MoonModBinaryPatchAndLiveExecution();
+	TestAddressLibraryAE();
+	TestCalendarRedirectOnRealAEStarsUpdate();
+	TestPo3MoonModSplitLayoutPatchAndLiveExecution();
+	TestPo3MoonModAEDllPattern();
 
 	if (g_failures == 0) {
 		std::puts("\nAll SkyPrecisionFix tests PASSED.");

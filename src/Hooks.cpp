@@ -21,13 +21,26 @@ namespace Hooks
 {
 	namespace
 	{
+		struct RuntimeIds
+		{
+			std::uint64_t vtableStars;
+			std::uint64_t starsUpdate;
+			std::uint64_t afterStarsUpdate;
+			std::uint64_t moonUpdate;
+			std::uint64_t calendarSingleton;
+			std::uint64_t fStarsRotateDaysVal;
+			std::uintptr_t po3MoonHookOffset;  // po3_MoonMod's write_jmp<6> site inside Moon::Update
+		};
+
 		// Skyrim SE 1.5.97 Address Library IDs (verified against version-1-5-97-0.bin & SkyrimSE.exe)
-		constexpr std::uint64_t ID_VTABLE_Stars = 243012;
-		constexpr std::uint64_t ID_Stars_Update = 25788;
-		constexpr std::uint64_t ID_After_Stars_Update = 25789;
-		constexpr std::uint64_t ID_Moon_Update = 25626;
-		constexpr std::uint64_t ID_Calendar_Singleton = 514287;
-		constexpr std::uint64_t ID_fStarsRotateDays_Val = 502601;
+		constexpr RuntimeIds kIdsSE{ 243012, 25788, 25789, 25626, 514287, 502601, 0x121 };
+
+		// Skyrim AE 1.6.x Address Library IDs (verified against versionlib-1-6-1179-0.bin & GOG SkyrimSE.exe 1.6.1179;
+		// see tools/ae_analysis.py). Note AE ID 25626 is an unrelated function (TESTopicInfo), so SE IDs must never be
+		// reused on AE.
+		constexpr RuntimeIds kIdsAE{ 196521, 26342, 26343, 26169, 400447, 370220, 0x146 };
+
+		const RuntimeIds* g_ids{ &kIdsSE };
 
 		using StarsUpdateFn = void (*)(RE::Stars*, RE::Sky*, float);
 
@@ -277,14 +290,14 @@ namespace Hooks
 
 		bool InstallStarsFix(const AddressLibrary& a_addrLib, std::uintptr_t a_exeBase)
 		{
-			const auto vtableStarsAddr = a_addrLib.ResolveAddress(a_exeBase, ID_VTABLE_Stars);
-			const auto starsUpdateAddr = a_addrLib.ResolveAddress(a_exeBase, ID_Stars_Update);
-			const auto afterStarsAddr = a_addrLib.ResolveAddress(a_exeBase, ID_After_Stars_Update);
-			const auto calendarSingAddr = a_addrLib.ResolveAddress(a_exeBase, ID_Calendar_Singleton);
-			const auto rotateDaysValAddr = a_addrLib.ResolveAddress(a_exeBase, ID_fStarsRotateDays_Val);
+			const auto vtableStarsAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->vtableStars);
+			const auto starsUpdateAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->starsUpdate);
+			const auto afterStarsAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->afterStarsUpdate);
+			const auto calendarSingAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->calendarSingleton);
+			const auto rotateDaysValAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->fStarsRotateDaysVal);
 
 			if (!vtableStarsAddr || !starsUpdateAddr || !afterStarsAddr || !calendarSingAddr || !rotateDaysValAddr) {
-				Log::Error("StarsFix: failed to resolve one or more 1.5.97 Address Library IDs");
+				Log::Error("StarsFix: failed to resolve one or more Address Library IDs");
 				return false;
 			}
 
@@ -338,13 +351,13 @@ namespace Hooks
 
 		bool TryPatchPo3XbyakStubFallback(const AddressLibrary& a_addrLib, std::uintptr_t a_exeBase)
 		{
-			const auto moonUpdateAddr = a_addrLib.ResolveAddress(a_exeBase, ID_Moon_Update);
+			const auto moonUpdateAddr = a_addrLib.ResolveAddress(a_exeBase, g_ids->moonUpdate);
 			if (!moonUpdateAddr) {
 				return false;
 			}
 
-			// po3_MoonMod hooks Moon::Update + 0x121 on 1.5.97 via trampoline.write_jmp<6> (FF 25 <disp32>)
-			const std::uintptr_t hookSite = moonUpdateAddr + 0x121;
+			// po3_MoonMod hooks Moon::Update + 0x121 (1.5.97) / + 0x146 (AE) via trampoline.write_jmp<6> (FF 25 <disp32>)
+			const std::uintptr_t hookSite = moonUpdateAddr + g_ids->po3MoonHookOffset;
 			const auto*          siteBytes = reinterpret_cast<const std::uint8_t*>(hookSite);
 			if (siteBytes[0] != 0xFF || siteBytes[1] != 0x25) {
 				return false;
@@ -517,6 +530,94 @@ namespace Hooks
 			}
 		}
 
+		return PatchPo3MoonModBufferSplit(a_buf, a_size, a_fn);
+	}
+
+	std::uintptr_t PatchPo3MoonModBufferSplit(
+		std::uint8_t* a_buf,
+		std::size_t   a_size,
+		ExactDaysFn   a_fn) noexcept
+	{
+		if (!a_buf || a_size < 19 || !a_fn) {
+			return 0;
+		}
+
+		// po3_MoonMod 2.1.0.1 (the AE build) compiles the same read with the 1.0f fallback moved out of line:
+		//   A+00: 48 8B 08                    mov     rcx, qword ptr [rax]      ; Calendar*
+		//   A+03: 48 8B 41 28                 mov     rax, qword ptr [rcx+28h]  ; gameDaysPassed
+		//   A+07: 48 85 C0                    test    rax, rax
+		//   A+0A: 74 j1                       je      L1
+		//   A+0C: F3 0F 10 40 34              movss   xmm0, dword ptr [rax+34h] ; 32-bit float value
+		//   A+11: EB j2                       jmp     L2
+		//   A+13: ...                         (unrelated code of the same function, left untouched)
+		//   L1:   F3 0F 10 05 ?? ?? ?? ??     movss   xmm0, dword ptr [rip+...] ; 1.0f fallback
+		//   L2:   0F 5A F0                    cvtps2pd xmm6, xmm0               ; L2 == L1 + 8
+		// Rewritten as (A..A+13 and L1..L2+3 only):
+		//   A+00: 48 8B 08                    mov    rcx, qword ptr [rax]
+		//   A+03: 48 B8 <imm64>               mov    rax, a_fn
+		//   A+0D: FF D0                       call   rax       ; rsp is 16-aligned in the function body
+		//   A+0F: EB <rel8>                   jmp    L2-1
+		//   A+11: 66 90                       nop
+		//   L1:   90 x 7                      nop              ; no longer reachable
+		//   L2-1: 66 0F 28 F0                 movapd xmm6, xmm0 ; ends exactly at L2+3
+		// After L2+3 po3 only uses callee-saved registers (xmm6-xmm8, r12), so the call clobbers nothing it needs.
+		// Like the contiguous patch this runs at kPostPostLoad, before any Sky update executes this code.
+		constexpr std::uint8_t kHead[11] = {
+			0x48, 0x8B, 0x08,
+			0x48, 0x8B, 0x41, 0x28,
+			0x48, 0x85, 0xC0,
+			0x74
+		};
+		constexpr std::uint8_t kLoad[5] = { 0xF3, 0x0F, 0x10, 0x40, 0x34 };
+
+		for (std::size_t i = 0; i + 0x13 <= a_size; ++i) {
+			if (std::memcmp(a_buf + i, kHead, sizeof(kHead)) != 0 ||
+				std::memcmp(a_buf + i + 0x0C, kLoad, sizeof(kLoad)) != 0 ||
+				a_buf[i + 0x11] != 0xEB) {
+				continue;
+			}
+
+			const std::size_t l1 = i + 0x0C + static_cast<std::size_t>(static_cast<std::int8_t>(a_buf[i + 0x0B]));
+			const std::size_t l2 = i + 0x13 + static_cast<std::size_t>(static_cast<std::int8_t>(a_buf[i + 0x12]));
+			if (l1 < i + 0x13 || l2 != l1 + 8 || l2 + 3 > a_size) {
+				continue;
+			}
+			if (a_buf[l1] != 0xF3 || a_buf[l1 + 1] != 0x0F || a_buf[l1 + 2] != 0x10 || a_buf[l1 + 3] != 0x05 ||
+				a_buf[l2] != 0x0F || a_buf[l2 + 1] != 0x5A || a_buf[l2 + 2] != 0xF0) {
+				continue;
+			}
+
+			const std::size_t rel = (l2 - 1) - (i + 0x11);
+			if (rel > 127) {
+				continue;
+			}
+
+			std::uint8_t head[0x13]{};
+			head[0] = 0x48;
+			head[1] = 0x8B;
+			head[2] = 0x08;
+			head[3] = 0x48;
+			head[4] = 0xB8;
+			const auto fnAddr = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(a_fn));
+			std::memcpy(head + 5, &fnAddr, sizeof(fnAddr));
+			head[13] = 0xFF;
+			head[14] = 0xD0;
+			head[15] = 0xEB;
+			head[16] = static_cast<std::uint8_t>(rel);
+			head[17] = 0x66;
+			head[18] = 0x90;
+
+			constexpr std::uint8_t tail[11] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x66, 0x0F, 0x28, 0xF0 };
+
+			const auto headAddr = reinterpret_cast<std::uintptr_t>(a_buf + i);
+			const auto tailAddr = reinterpret_cast<std::uintptr_t>(a_buf + l1);
+			if (Trampoline::SafeWrite(headAddr, head, sizeof(head)) &&
+				Trampoline::SafeWrite(tailAddr, tail, sizeof(tail))) {
+				return headAddr;
+			}
+			return 0;
+		}
+
 		return 0;
 	}
 
@@ -563,12 +664,17 @@ namespace Hooks
 		return patched;
 	}
 
-	bool Install(const AddressLibrary& a_addrLib)
+	bool Install(const AddressLibrary& a_addrLib, bool a_isAE)
 	{
 		const auto& settings = GetSettings();
 		const auto  exeBase = reinterpret_cast<std::uintptr_t>(::GetModuleHandleW(nullptr));
 
-		if (!GetTrampoline().CreateNearModule(exeBase + 0x3B9CB0, 4096)) {
+		g_ids = a_isAE ? &kIdsAE : &kIdsSE;
+		Log::Info("Using {} Address Library IDs", a_isAE ? "AE (1.6.x)" : "SE (1.5.97)");
+
+		// Anchor the trampoline next to Stars::Update (SE: +0x3B9CB0) so every rel32 redirect reaches it
+		const auto anchor = a_addrLib.ResolveAddress(exeBase, g_ids->starsUpdate);
+		if (!GetTrampoline().CreateNearModule(anchor ? anchor : exeBase, 4096)) {
 			Log::Error("Failed to allocate near-module trampoline within +-2GB of SkyrimSE.exe (0x{:X})", exeBase);
 			return false;
 		}

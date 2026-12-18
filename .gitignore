@@ -6,7 +6,9 @@ CMakeUserPresets.json
 
 # Local game/mod reference binaries placed in workspace for analysis
 SkyrimSE.exe
+SkyrimSE_*.exe
 version-*.bin
 versionlib-*.bin
 po3_MoonMod.dll
+po3_MoonMod_AE.dll
 po3_MoonMod.ini

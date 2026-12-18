@@ -4,8 +4,8 @@
 #include <winres.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
  FILEFLAGSMASK 0x17L
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -20,13 +20,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "SkyPrecisionFix SKSE64 Plugin for Skyrim SE 1.5.97"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileDescription", "SkyPrecisionFix SKSE64 Plugin for Skyrim SE 1.5.97 and AE 1.6.x"
+            VALUE "FileVersion", "1.1.0.0"
             VALUE "InternalName", "SkyPrecisionFix"
             VALUE "LegalCopyright", "Copyright (c) 2026 Ryan Zabcik (MIT License)"
             VALUE "OriginalFilename", "SkyPrecisionFix.dll"
             VALUE "ProductName", "SkyPrecisionFix"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductVersion", "1.1.0.0"
         END
     END
     BLOCK "VarFileInfo"

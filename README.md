@@ -1,6 +1,6 @@
-# SkyPrecisionFix (Skyrim SE 1.5.97)
+# SkyPrecisionFix (Skyrim SE 1.5.97 + AE 1.6.x)
 
-An SKSE64 plugin for **Skyrim Special Edition 1.5.97** that eliminates the discrete stuttering / jumping movement of stars and moons on long-running save files (particularly noticeable past **512+ in-game days**).
+An SKSE64 plugin for **Skyrim Special Edition 1.5.97** and **Anniversary Edition 1.6.x** (including Steam 1.6.1170 and GOG 1.6.1179) that eliminates the discrete stuttering / jumping movement of stars and moons on long-running save files (particularly noticeable past **512+ in-game days**).
 
 ## Root Cause
 
@@ -24,13 +24,31 @@ Once `GameDaysPassed` crosses `512` (`2^9`) days, its 32-bit float step size (UL
 
 ## Requirements
 
-* Skyrim Special Edition **1.5.97.0**
-* [SKSE64 2.0.20](https://skse.silverlock.org/)
-* [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444) (`version-1-5-97-0.bin`)
+* Skyrim Special Edition **1.5.97.0** or Anniversary Edition **1.6.x** (Steam 1.6.1170, GOG 1.6.1179)
+* [SKSE64](https://skse.silverlock.org/) for your game version (2.0.20 for 1.5.97, 2.2.6 for 1.6.1170, GOG build for 1.6.1179)
+* [Address Library for SKSE Plugins](https://www.nexusmods.com/skyrimspecialedition/mods/32444) (`version-1-5-97-0.bin` on SE, `versionlib-1-6-*.bin` on AE)
+
+## AE Support
+
+The same DLL runs on SE and AE; it picks the Address Library IDs for the running game at load:
+
+| Address | SE 1.5.97 ID | AE 1.6.x ID |
+| --- | --- | --- |
+| `VTABLE_Stars` | 243012 | 196521 |
+| `Stars::Update` | 25788 | 26342 |
+| Function after `Stars::Update` (scan bound) | 25789 | 26343 |
+| `Moon::Update` | 25626 | 26169 |
+| `Calendar` singleton | 514287 | 400447 |
+| `fStarsRotateDays` value | 502601 | 370220 |
+| po3_MoonMod hook site in `Moon::Update` | +0x121 | +0x146 |
+
+* The AE IDs were checked against GOG `SkyrimSE.exe` 1.6.1179 with `tools/ae_analysis.py`: `Stars::Update` is 0x550 bytes and holds one `Calendar` read (+0x441), and `fStarsRotateDays` is identified by its setting name.
+* *Moons and Stars* 2.1.0.1 (the AE build of `po3_MoonMod.dll`) compiles the `GetDaysPassed()` read with its `1.0f` fallback moved out of line, so the contiguous 1.5.97 pattern does not exist there. `PatchPo3MoonModBufferSplit` matches that layout and patches it in place; the unit tests run the patched bytes live.
+* AE SKSE never calls `SKSEPlugin_Query`, so the plugin also exports `SKSEPlugin_Version` (Address Library, post-1.6.629 structs) and repeats the runtime check in `SKSEPlugin_Load`.
 
 ## Installation (Vortex / MO2)
 
-Install `dist\SkyPrecisionFix-1.0.0-SE1597.zip` directly via Vortex ("Install From File") or Mod Organizer 2. No `.esp` plugin is required and it is safe to install or uninstall mid-save.
+Install `dist\SkyPrecisionFix-1.1.0-SE-AE.zip` directly via Vortex ("Install From File") or Mod Organizer 2. No `.esp` plugin is required and it is safe to install or uninstall mid-save.
 
 Logs are written to:
 `Documents\My Games\Skyrim Special Edition\SKSE\SkyPrecisionFix.log`

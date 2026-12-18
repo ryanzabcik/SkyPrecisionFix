@@ -24,6 +24,13 @@ namespace Hooks
 		std::size_t   a_size,
 		ExactDaysFn   a_fn = &GetExactDaysPassedForHook) noexcept;
 
+	// Same patch for po3_MoonMod 2.1.0.1 (AE build), where the compiler moved the 1.0f fallback load out of line.
+	// Called by PatchPo3MoonModBuffer when the contiguous block is not found. Returns patched address or 0.
+	std::uintptr_t PatchPo3MoonModBufferSplit(
+		std::uint8_t* a_buf,
+		std::size_t   a_size,
+		ExactDaysFn   a_fn = &GetExactDaysPassedForHook) noexcept;
+
 	// Redirects RIP-relative loads of a_realCalendarPtrAddr inside [a_funcAddr, a_funcAddr + a_funcSize)
 	// to read from a_trampCalendarPtrAddr instead. Returns number of patched instructions.
 	std::size_t RedirectCalendarReadsInFunction(
@@ -32,6 +39,6 @@ namespace Hooks
 		std::uintptr_t a_realCalendarPtrAddr,
 		std::uintptr_t a_trampCalendarPtrAddr) noexcept;
 
-	bool Install(const AddressLibrary& a_addrLib);
+	bool Install(const AddressLibrary& a_addrLib, bool a_isAE);
 	void OnDataLoaded() noexcept;
 }
